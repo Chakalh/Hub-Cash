@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="55%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#0891B2" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)" />
+  <!-- Crisp coupon / ticket glyph -->
+  <path
+    d="M112 184c0-22.1 17.9-40 40-40h208c22.1 0 40 17.9 40 40v36c-20 0-36 16.1-36 36s16 36 36 36v36c0 22.1-17.9 40-40 40H152c-22.1 0-40-17.9-40-40v-36c20 0 36-16.1 36-36s-16-36-36-36v-36z"
+    fill="#FFFFFF"
+  />
+  <!-- Dashed perforation line -->
+  <line x1="212" y1="176" x2="212" y2="336" stroke="#CBD5E1" stroke-width="10" stroke-linecap="round" stroke-dasharray="10 22" />
+  <!-- Euro savings accent badge -->
+  <circle cx="304" cy="256" r="54" fill="#2563EB" />
+  <text x="304" y="276" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="64" fill="#FFFFFF">€</text>
+  <!-- Left stub dots -->
+  <circle cx="176" cy="226" r="10" fill="#F97316" />
+  <circle cx="176" cy="256" r="10" fill="#10B981" />
+  <circle cx="176" cy="286" r="10" fill="#0891B2" />
+</svg>

@@ -1,0 +1,6 @@
+{
+  "name": "Mon Hub Bons Plans",
+  "description": "Centralisation 100% locale de vos bons de réduction à imprimer, remboursements courses, cagnottes cashback, cartes de fidélité et tests produits.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
