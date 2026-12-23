@@ -12,8 +12,23 @@ import {
 } from 'lucide-react';
 import { fetchWeeklySummary } from '../services/ai/aiService';
 import { daysUntil, formatEuro, formatExpiryLabel, resolveActiveModel } from '../storage/localStore';
-import { AI_PROVIDERS, type AISettings, type HubData, type TabId } from '../types';
+import {
+  ACCOUNT_CATEGORY_LABELS,
+  AI_PROVIDERS,
+  type AccountCategory,
+  type AISettings,
+  type HubData,
+  type TabId,
+} from '../types';
 import { PlatformMark } from '../components/PlatformMark';
+
+const CATEGORY_TO_TAB: Record<AccountCategory, TabId> = {
+  cashback: 'cashback',
+  loyalty: 'cashback',
+  reimbursement: 'reimbursements',
+  coupons: 'coupons',
+  testing: 'tests',
+};
 
 interface HomeScreenProps {
   data: HubData;
@@ -39,21 +54,45 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
   const [summary, setSummary] = useState<string>('');
   const [loadingSummary, setLoadingSummary] = useState(false);
 
+  const linkedAccounts = useMemo(
+    () => data.linkedAccounts.filter((a) => a.enabled !== false),
+    [data.linkedAccounts],
+  );
+
+  const isPlatformVisible = useMemo(() => {
+    const linkedSet = new Set(linkedAccounts.map((a) => a.platform.toLowerCase()));
+    return (platform: string) => {
+      const normalized = platform.toLowerCase();
+      if (normalized === 'autre') return true;
+      const known = data.linkedAccounts.some((a) => a.platform.toLowerCase() === normalized);
+      return known ? linkedSet.has(normalized) : true;
+    };
+  }, [data.linkedAccounts, linkedAccounts]);
+
   const metrics = useMemo(() => {
-    const cashbackTotal = data.cashbackAccounts.reduce((acc, a) => acc + a.balance, 0);
-    const cashbackPending = data.cashbackAccounts.reduce((acc, a) => acc + a.pendingBalance, 0);
-    const reimbPending = data.reimbursements
+    const visibleCashbackAccounts = data.cashbackAccounts.filter((a) =>
+      isPlatformVisible(a.platform),
+    );
+    const visibleReimbursements = data.reimbursements.filter((r) =>
+      isPlatformVisible(r.platform),
+    );
+    const visibleCoupons = data.coupons.filter((c) => isPlatformVisible(c.platform));
+    const visibleTests = data.productTests.filter((t) => isPlatformVisible(t.program));
+
+    const cashbackTotal = visibleCashbackAccounts.reduce((acc, a) => acc + a.balance, 0);
+    const cashbackPending = visibleCashbackAccounts.reduce((acc, a) => acc + a.pendingBalance, 0);
+    const reimbPending = visibleReimbursements
       .filter((r) => r.status !== 'refunded')
       .reduce((acc, r) => acc + r.amount, 0);
-    const reimbRefunded = data.reimbursements
+    const reimbRefunded = visibleReimbursements
       .filter((r) => r.status === 'refunded')
       .reduce((acc, r) => acc + r.amount, 0);
-    const activeCoupons = data.coupons.filter((c) => {
+    const activeCoupons = visibleCoupons.filter((c) => {
       const d = daysUntil(c.expirationDate);
       return d === null || d >= 0;
     });
     const couponsValue = activeCoupons.reduce((acc, c) => acc + c.amount, 0);
-    const activeTests = data.productTests.filter((t) => t.status !== 'validated');
+    const activeTests = visibleTests.filter((t) => t.status !== 'validated');
 
     return {
       cashbackTotal,
@@ -65,12 +104,13 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
       activeTestsCount: activeTests.length,
       testsRefundValue: activeTests.reduce((acc, t) => acc + t.refundAmount, 0),
     };
-  }, [data]);
+  }, [data, isPlatformVisible]);
 
   const expiringSoon = useMemo<ExpiringItem[]>(() => {
     const items: ExpiringItem[] = [];
 
     for (const c of data.coupons) {
+      if (!isPlatformVisible(c.platform)) continue;
       const d = daysUntil(c.expirationDate);
       if (d !== null && d >= 0 && d <= 7) {
         items.push({
@@ -88,7 +128,7 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
     }
 
     for (const r of data.reimbursements) {
-      if (r.status === 'refunded') continue;
+      if (r.status === 'refunded' || !isPlatformVisible(r.platform)) continue;
       const d = daysUntil(r.expirationDate);
       if (d !== null && d >= 0 && d <= 7) {
         items.push({
@@ -106,7 +146,7 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
     }
 
     for (const t of data.productTests) {
-      if (t.status === 'validated') continue;
+      if (t.status === 'validated' || !isPlatformVisible(t.program)) continue;
       const d = daysUntil(t.deadline);
       if (d !== null && d >= 0 && d <= 7) {
         items.push({
@@ -124,7 +164,7 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
     }
 
     return items.sort((a, b) => a.days - b.days);
-  }, [data]);
+  }, [data, isPlatformVisible]);
 
   const handleGenerateSummary = async () => {
     setLoadingSummary(true);
@@ -157,7 +197,7 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5">
             <p className="text-sm font-medium text-blue-100">
-              Tableau de bord local · Toutes vos enseignes réunies
+              Tableau de bord local · {linkedAccounts.length} appli{linkedAccounts.length > 1 ? 's' : ''} liée{linkedAccounts.length > 1 ? 's' : ''} sur {data.linkedAccounts.length}
             </p>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums text-balance">
               {formatEuro(totalSavingsPower)} d’avantages suivis
@@ -381,38 +421,62 @@ export function HomeScreen({ data, aiSettings, onNavigate, onOpenQuickAdd, onToa
           </section>
 
           <section className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">
-              Programmes intégrés
-            </h2>
-            <div className="grid grid-cols-2 gap-2.5">
-              {[
-                { name: 'La Belle Adresse', sub: 'Bons', tab: 'coupons' as TabId },
-                { name: 'Envie de Bien Manger', sub: 'Bons', tab: 'coupons' as TabId },
-                { name: 'Envie de Plus', sub: 'Bons', tab: 'coupons' as TabId },
-                { name: 'Ma Vie en Couleurs', sub: 'Bons & offres', tab: 'coupons' as TabId },
-                { name: 'Shopmium', sub: 'Remboursements', tab: 'reimbursements' as TabId },
-                { name: 'Coupon Network', sub: 'Remboursements', tab: 'reimbursements' as TabId },
-                { name: 'iGraal', sub: 'Cashback', tab: 'cashback' as TabId },
-                { name: 'Carrefour', sub: 'Carte & tests', tab: 'cashback' as TabId },
-              ].map((prog) => (
-                <button
-                  key={prog.name}
-                  type="button"
-                  onClick={() => onNavigate(prog.tab)}
-                  className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left"
-                >
-                  <PlatformMark name={prog.name} size="sm" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                      {prog.name}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {prog.sub}
-                    </p>
-                  </div>
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Applications liées ({linkedAccounts.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('accounts')}
+                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                Gérer →
+              </button>
             </div>
+            {linkedAccounts.length === 0 ? (
+              <div className="py-5 text-center space-y-2.5">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  Aucune application liée pour le moment.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('accounts')}
+                  className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+                >
+                  Choisir mes applications
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                {linkedAccounts.slice(0, 8).map((prog) => (
+                  <button
+                    key={prog.id}
+                    type="button"
+                    onClick={() => onNavigate(CATEGORY_TO_TAB[prog.category])}
+                    className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left"
+                  >
+                    <PlatformMark name={prog.platform} size="sm" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {prog.platform}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {ACCOUNT_CATEGORY_LABELS[prog.category]}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {linkedAccounts.length > 8 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('accounts')}
+                className="w-full mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400"
+              >
+                Voir les {linkedAccounts.length - 8} autres applications liées →
+              </button>
+            )}
           </section>
         </div>
       </div>

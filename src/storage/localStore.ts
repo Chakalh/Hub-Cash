@@ -312,6 +312,110 @@ export function createDemoData(): HubData {
   };
 }
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripUnsafeKeys<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUnsafeKeys(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_KEYS.has(key)) continue;
+      clean[key] = stripUnsafeKeys(entry);
+    }
+    return clean as T;
+  }
+  return value;
+}
+
+function sanitizeSafeHttpUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function isPlainRecord(item: unknown): item is Record<string, unknown> {
+  return Boolean(item) && typeof item === 'object' && !Array.isArray(item);
+}
+
+function finiteNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function sanitizeHubData(
+  input: unknown,
+  fallbackLinkedAccounts = DEFAULT_LINKED_ACCOUNTS,
+): HubData {
+  if (!isPlainRecord(input)) {
+    throw new Error('Format de données invalide.');
+  }
+  const safe = stripUnsafeKeys(input) as Partial<HubData>;
+  const safeCoupons = Array.isArray(safe.coupons)
+    ? safe.coupons.filter(isPlainRecord).map((c) => ({
+        ...c,
+        amount: finiteNumber(c.amount, 0),
+      }))
+    : [];
+  const safeReimbursements = Array.isArray(safe.reimbursements)
+    ? safe.reimbursements.filter(isPlainRecord).map((r) => ({
+        ...r,
+        amount: finiteNumber(r.amount, 0),
+      }))
+    : [];
+  const safeCashbackAccounts = Array.isArray(safe.cashbackAccounts)
+    ? safe.cashbackAccounts.filter(isPlainRecord).map((a) => ({
+        ...a,
+        balance: finiteNumber(a.balance, 0),
+        pendingBalance: finiteNumber(a.pendingBalance, 0),
+      }))
+    : [];
+  const safeCashbackEntries = Array.isArray(safe.cashbackEntries)
+    ? safe.cashbackEntries.filter(isPlainRecord).map((e) => ({
+        ...e,
+        amount: finiteNumber(e.amount, 0),
+      }))
+    : [];
+  const safeLoyaltyCards = Array.isArray(safe.loyaltyCards)
+    ? safe.loyaltyCards.filter(isPlainRecord)
+    : [];
+  const safeProductTests = Array.isArray(safe.productTests)
+    ? safe.productTests.filter(isPlainRecord).map((t) => ({
+        ...t,
+        refundAmount: finiteNumber(t.refundAmount, 0),
+        rating: Math.max(1, Math.min(5, Math.round(finiteNumber(t.rating, 4)))),
+      }))
+    : [];
+  const safeLinkedAccounts =
+    Array.isArray(safe.linkedAccounts) && safe.linkedAccounts.length > 0
+      ? safe.linkedAccounts.filter(isPlainRecord).map((a) => ({
+          ...a,
+          officialUrl: sanitizeSafeHttpUrl(a.officialUrl),
+        }))
+      : fallbackLinkedAccounts.map((a) => ({ ...a }));
+  const safeSyncHistory = Array.isArray(safe.syncHistory)
+    ? safe.syncHistory.filter(isPlainRecord).slice(0, 50)
+    : [];
+
+  return {
+    coupons: safeCoupons as HubData['coupons'],
+    reimbursements: safeReimbursements as HubData['reimbursements'],
+    cashbackAccounts: safeCashbackAccounts as HubData['cashbackAccounts'],
+    cashbackEntries: safeCashbackEntries as HubData['cashbackEntries'],
+    loyaltyCards: safeLoyaltyCards as HubData['loyaltyCards'],
+    productTests: safeProductTests as HubData['productTests'],
+    linkedAccounts: safeLinkedAccounts as HubData['linkedAccounts'],
+    syncHistory: safeSyncHistory as HubData['syncHistory'],
+  };
+}
+
 export function loadHubData(): HubData {
   try {
     const raw = localStorage.getItem(DATA_KEY);
@@ -320,19 +424,8 @@ export function loadHubData(): HubData {
       saveHubData(demo);
       return demo;
     }
-    const parsed = JSON.parse(raw) as Partial<HubData>;
-    return {
-      coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
-      reimbursements: Array.isArray(parsed.reimbursements) ? parsed.reimbursements : [],
-      cashbackAccounts: Array.isArray(parsed.cashbackAccounts) ? parsed.cashbackAccounts : [],
-      cashbackEntries: Array.isArray(parsed.cashbackEntries) ? parsed.cashbackEntries : [],
-      loyaltyCards: Array.isArray(parsed.loyaltyCards) ? parsed.loyaltyCards : [],
-      productTests: Array.isArray(parsed.productTests) ? parsed.productTests : [],
-      linkedAccounts: Array.isArray(parsed.linkedAccounts) && parsed.linkedAccounts.length > 0
-        ? parsed.linkedAccounts
-        : DEFAULT_LINKED_ACCOUNTS.map((a) => ({ ...a })),
-      syncHistory: Array.isArray(parsed.syncHistory) ? parsed.syncHistory : [],
-    };
+    const parsed = JSON.parse(raw) as unknown;
+    return sanitizeHubData(parsed, DEFAULT_LINKED_ACCOUNTS);
   } catch {
     return createDemoData();
   }

@@ -24,6 +24,8 @@ import {
   deleteLocalFile,
   formatBytes,
   getLocalFile,
+  isSafeAttachmentDataUrl,
+  sanitizeFileName,
   saveLocalFile,
   type StoredFileRecord,
 } from '../storage/fileStorage';
@@ -35,12 +37,14 @@ import {
   type Coupon,
   type CouponCategory,
   type CouponPlatform,
+  type LinkedAccount,
 } from '../types';
 
 export type CouponAddMode = 'manual' | 'photo' | 'pdf';
 
 interface CouponsScreenProps {
   coupons: Coupon[];
+  linkedAccounts: LinkedAccount[];
   aiSettings: AISettings;
   onAdd: (coupon: Coupon) => void;
   onUpdate: (coupon: Coupon) => void;
@@ -54,6 +58,7 @@ type ExpiryFilter = 'all' | 'week' | 'month' | 'expired';
 
 export function CouponsScreen({
   coupons,
+  linkedAccounts,
   aiSettings,
   onAdd,
   onUpdate,
@@ -110,10 +115,41 @@ export function CouponsScreen({
     setAddOpen(true);
   };
 
+  const availablePlatforms = useMemo<string[]>(() => {
+    const enabledCouponAccounts = linkedAccounts.filter(
+      (a) => a.category === 'coupons' && a.enabled !== false,
+    );
+    const names = Array.from(new Set(enabledCouponAccounts.map((a) => a.platform)));
+    if (!names.includes('Autre')) names.push('Autre');
+    return names;
+  }, [linkedAccounts]);
+
+  const isCouponPlatformVisible = useMemo(() => {
+    const linkedSet = new Set(
+      linkedAccounts.filter((a) => a.enabled !== false).map((a) => a.platform.toLowerCase()),
+    );
+    return (p: string) => {
+      const norm = p.toLowerCase();
+      if (norm === 'autre') return true;
+      const known = linkedAccounts.some((a) => a.platform.toLowerCase() === norm);
+      return known ? linkedSet.has(norm) : true;
+    };
+  }, [linkedAccounts]);
+
+  useEffect(() => {
+    if (platformFilter !== 'all' && !availablePlatforms.includes(platformFilter)) {
+      setPlatformFilter('all');
+    }
+    if (!availablePlatforms.includes(platform) && availablePlatforms.length > 0) {
+      setPlatform(availablePlatforms[0]);
+    }
+  }, [availablePlatforms, platform, platformFilter]);
+
   const filteredCoupons = useMemo(() => {
     const q = search.trim().toLowerCase();
     return coupons
       .filter((c) => {
+        if (!isCouponPlatformVisible(c.platform)) return false;
         if (platformFilter !== 'all' && c.platform !== platformFilter) return false;
         if (categoryFilter !== 'all' && c.category !== categoryFilter) return false;
         const d = daysUntil(c.expirationDate);
@@ -127,7 +163,7 @@ export function CouponsScreen({
         return true;
       })
       .sort((a, b) => (a.expirationDate || '9999').localeCompare(b.expirationDate || '9999'));
-  }, [coupons, search, platformFilter, categoryFilter, expiryFilter]);
+  }, [coupons, search, platformFilter, categoryFilter, expiryFilter, isCouponPlatformVisible]);
 
   const selectedCoupons = useMemo(
     () => coupons.filter((c) => selectedIds.has(c.id)),
@@ -163,8 +199,11 @@ export function CouponsScreen({
         setBrand(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32));
       }
       onToast('Fichier enregistré en local.', 'success');
-    } catch {
-      onToast('Impossible d’enregistrer le fichier localement.', 'error');
+    } catch (error) {
+      onToast(
+        error instanceof Error ? error.message : 'Impossible d’enregistrer le fichier localement.',
+        'error',
+      );
     }
   };
 
@@ -394,7 +433,7 @@ export function CouponsScreen({
           >
             Toutes enseignes
           </button>
-          {COUPON_PLATFORMS.map((p) => (
+          {availablePlatforms.map((p) => (
             <button
               key={p}
               type="button"
@@ -651,13 +690,14 @@ export function CouponsScreen({
 
             {uploadedFile && (
               <div className="flex items-center gap-3">
-                {uploadedFile.mimeType.startsWith('image/') && (
-                  <img
-                    src={uploadedFile.dataUrl}
-                    alt="Aperçu du bon"
-                    className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
-                  />
-                )}
+                {uploadedFile.mimeType.startsWith('image/') &&
+                  isSafeAttachmentDataUrl(uploadedFile.dataUrl, uploadedFile.mimeType) && (
+                    <img
+                      src={uploadedFile.dataUrl}
+                      alt="Aperçu du bon"
+                      className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
                 <button
                   type="button"
                   onClick={handleExtractAI}
@@ -735,7 +775,7 @@ export function CouponsScreen({
                 onChange={(e) => setPlatform(e.target.value as CouponPlatform)}
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
               >
-                {COUPON_PLATFORMS.map((p) => (
+                {availablePlatforms.map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>
@@ -863,13 +903,17 @@ export function CouponsScreen({
                     </span>
                   </div>
 
-                  {printAttachments[c.id] && (
-                    <img
-                      src={printAttachments[c.id].dataUrl}
-                      alt={`Bon ${c.brand}`}
-                      className="max-h-36 w-full object-contain rounded-lg border border-slate-100"
-                    />
-                  )}
+                  {printAttachments[c.id] &&
+                    isSafeAttachmentDataUrl(
+                      printAttachments[c.id].dataUrl,
+                      printAttachments[c.id].mimeType,
+                    ) && (
+                      <img
+                        src={printAttachments[c.id].dataUrl}
+                        alt={`Bon ${c.brand}`}
+                        className="max-h-36 w-full object-contain rounded-lg border border-slate-100"
+                      />
+                    )}
 
                   {c.code && (
                     <BarcodeDisplay
@@ -900,7 +944,7 @@ export function CouponsScreen({
         subtitle={previewFile ? formatBytes(previewFile.size) : undefined}
         maxWidth="max-w-3xl"
       >
-        {previewFile && (
+        {previewFile && isSafeAttachmentDataUrl(previewFile.dataUrl, previewFile.mimeType) ? (
           <div className="space-y-4">
             {previewFile.mimeType.startsWith('image/') ? (
               <img
@@ -908,23 +952,28 @@ export function CouponsScreen({
                 alt={previewFile.name}
                 className="w-full max-h-[65dvh] object-contain rounded-xl bg-slate-100 dark:bg-slate-900"
               />
-            ) : (
+            ) : previewFile.mimeType === 'application/pdf' ? (
               <iframe
                 src={previewFile.dataUrl}
                 title={previewFile.name}
+                sandbox=""
                 className="w-full h-[65dvh] rounded-xl border border-slate-200 dark:border-slate-700 bg-white"
               />
-            )}
+            ) : null}
             <a
               href={previewFile.dataUrl}
-              download={previewFile.name}
+              download={sanitizeFileName(previewFile.name)}
               className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
             >
               <Download className="w-4 h-4" />
               Télécharger le fichier local
             </a>
           </div>
-        )}
+        ) : previewFile ? (
+          <p className="text-sm text-rose-600 dark:text-rose-400">
+            Ce fichier ne peut pas être affiché car son format n’est pas autorisé.
+          </p>
+        ) : null}
       </ModalSheet>
 
       <ConfirmDialog

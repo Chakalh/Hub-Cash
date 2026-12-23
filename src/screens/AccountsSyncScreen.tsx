@@ -6,13 +6,17 @@ import {
   Download,
   ExternalLink,
   History,
+  Link2,
   Loader2,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { GmailSyncCard } from '../components/GmailSyncCard';
 import { ModalSheet } from '../components/ModalSheet';
 import { PlatformMark } from '../components/PlatformMark';
@@ -23,7 +27,7 @@ import {
   listAllLocalFiles,
   putLocalFileRecord,
 } from '../storage/fileStorage';
-import { formatDateFR, formatEuro } from '../storage/localStore';
+import { formatDateFR, formatEuro, sanitizeHubData } from '../storage/localStore';
 import {
   ACCOUNT_CATEGORY_LABELS,
   COUPON_CATEGORIES,
@@ -48,6 +52,9 @@ interface AccountsSyncScreenProps {
   onGmailSignedOut: () => void;
   onGmailTokenExpired: () => void;
   onUpdateAccount: (account: LinkedAccount) => void;
+  onAddAccount: (account: LinkedAccount) => void;
+  onDeleteAccount: (id: string) => void;
+  onSetAllLinked: (linked: boolean) => void;
   onApplyImport: (updater: (prev: HubData) => HubData, log: SyncLogEntry) => void;
   onReplaceData: (newData: HubData) => void;
   onToast: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -70,12 +77,24 @@ export function AccountsSyncScreen({
   onGmailSignedOut,
   onGmailTokenExpired,
   onUpdateAccount,
+  onAddAccount,
+  onDeleteAccount,
+  onSetAllLinked,
   onApplyImport,
   onReplaceData,
   onToast,
 }: AccountsSyncScreenProps) {
-  const [categoryFilter, setCategoryFilter] = useState<AccountCategory | 'all'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<AccountCategory | 'all' | 'linked' | 'unlinked'>('all');
   const [editingAccount, setEditingAccount] = useState<LinkedAccount | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [addAppOpen, setAddAppOpen] = useState(false);
+  const [pendingDeleteApp, setPendingDeleteApp] = useState<LinkedAccount | null>(null);
+
+  // Form for adding a custom app
+  const [newAppName, setNewAppName] = useState('');
+  const [newAppCategory, setNewAppCategory] = useState<AccountCategory>('cashback');
+  const [newAppUrl, setNewAppUrl] = useState('');
+  const [newAppHint, setNewAppHint] = useState('');
 
   // Form for editing a personal account reference (no passwords)
   const [loginHint, setLoginHint] = useState('');
@@ -97,12 +116,98 @@ export function AccountsSyncScreen({
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const isAccountLinked = (acc: LinkedAccount) => acc.enabled !== false;
+
+  const linkedAccountsList = useMemo(
+    () => data.linkedAccounts.filter((a) => isAccountLinked(a)),
+    [data.linkedAccounts],
+  );
+
+  const enabledPlatformNames = useMemo(
+    () => linkedAccountsList.map((a) => a.platform),
+    [linkedAccountsList],
+  );
+
   const filteredAccounts = useMemo(() => {
     if (categoryFilter === 'all') return data.linkedAccounts;
+    if (categoryFilter === 'linked') return data.linkedAccounts.filter((a) => isAccountLinked(a));
+    if (categoryFilter === 'unlinked') return data.linkedAccounts.filter((a) => !isAccountLinked(a));
     return data.linkedAccounts.filter((a) => a.category === categoryFilter);
   }, [data.linkedAccounts, categoryFilter]);
 
-  const activeCount = data.linkedAccounts.filter((a) => a.status === 'active').length;
+  const linkedCount = linkedAccountsList.length;
+  const unlinkedCount = data.linkedAccounts.length - linkedCount;
+
+  const getSafeExternalUrl = (raw?: string): string => {
+    if (!raw) return '';
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  };
+
+  const handleToggleLinked = (acc: LinkedAccount) => {
+    const nextLinked = !isAccountLinked(acc);
+    onUpdateAccount({
+      ...acc,
+      enabled: nextLinked,
+    });
+    onToast(
+      nextLinked
+        ? `${acc.platform} est maintenant liée à votre hub.`
+        : `${acc.platform} a été dissociée de votre hub.`,
+      'info',
+    );
+  };
+
+  const handleCreateCustomApp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = newAppName.trim();
+    if (!trimmedName) {
+      onToast('Saisissez le nom de l’application.', 'error');
+      return;
+    }
+    const exists = data.linkedAccounts.some(
+      (a) => a.platform.toLowerCase() === trimmedName.toLowerCase(),
+    );
+    if (exists) {
+      onToast('Cette application est déjà dans votre liste.', 'error');
+      return;
+    }
+    let validatedUrl = '';
+    if (newAppUrl.trim()) {
+      const candidate = /^https?:\/\//i.test(newAppUrl.trim())
+        ? newAppUrl.trim()
+        : `https://${newAppUrl.trim()}`;
+      validatedUrl = getSafeExternalUrl(candidate);
+      if (!validatedUrl) {
+        onToast('L’adresse du site doit commencer par http:// ou https://.', 'error');
+        return;
+      }
+    }
+    const created: LinkedAccount = {
+      id: `acc-custom-${Date.now()}`,
+      platform: trimmedName,
+      category: newAppCategory,
+      loginHint: newAppHint.trim(),
+      officialUrl: validatedUrl,
+      status: newAppHint.trim() ? 'active' : 'to_configure',
+      enabled: true,
+      isCustom: true,
+    };
+    onAddAccount(created);
+    setNewAppName('');
+    setNewAppUrl('');
+    setNewAppHint('');
+    setNewAppCategory('cashback');
+    setAddAppOpen(false);
+    onToast(`${created.platform} ajoutée et liée à votre hub.`, 'success');
+  };
 
   const openEdit = (acc: LinkedAccount) => {
     setEditingAccount(acc);
@@ -289,13 +394,16 @@ export function AccountsSyncScreen({
 
   const handleApplySyncPacket = () => {
     try {
+      if (pasteArchiveText.length > 5 * 1024 * 1024) {
+        throw new Error('Paquet de synchronisation trop volumineux (5 Mo max).');
+      }
       const parsed = JSON.parse(pasteArchiveText.trim()) as Partial<BackupArchive>;
       if (!parsed.data || !Array.isArray(parsed.data.coupons)) {
         throw new Error('Paquet JSON invalide.');
       }
+      const cleanData = sanitizeHubData(parsed.data, data.linkedAccounts);
       onReplaceData({
-        ...parsed.data,
-        linkedAccounts: parsed.data.linkedAccounts ?? data.linkedAccounts,
+        ...cleanData,
         syncHistory: [
           {
             id: `sync-${Date.now()}`,
@@ -303,12 +411,12 @@ export function AccountsSyncScreen({
             source: 'Synchronisation appareil',
             summary: 'Import depuis un paquet de synchro copié-collé',
             itemsCount:
-              parsed.data.coupons.length +
-              parsed.data.reimbursements.length +
-              parsed.data.loyaltyCards.length +
-              parsed.data.productTests.length,
+              cleanData.coupons.length +
+              cleanData.reimbursements.length +
+              cleanData.loyaltyCards.length +
+              cleanData.productTests.length,
           },
-          ...(parsed.data.syncHistory ?? []),
+          ...cleanData.syncHistory,
         ].slice(0, 20),
       });
       setPasteArchiveText('');
@@ -357,15 +465,20 @@ export function AccountsSyncScreen({
     if (!file) return;
     setImporting(true);
     try {
+      if (file.size > 20 * 1024 * 1024) {
+        throw new Error('Archive trop volumineuse (20 Mo maximum).');
+      }
       const text = await file.text();
       const parsed = JSON.parse(text) as BackupArchive;
       if (!parsed.data || !Array.isArray(parsed.data.coupons)) {
         throw new Error('Archive invalide.');
       }
+      const cleanData = sanitizeHubData(parsed.data, data.linkedAccounts);
       await clearAllLocalFiles();
+      let skippedFiles = 0;
       if (Array.isArray(parsed.files)) {
         for (const f of parsed.files) {
-          await putLocalFileRecord({
+          const ok = await putLocalFileRecord({
             id: f.id,
             name: f.name,
             mimeType: f.mimeType,
@@ -373,11 +486,17 @@ export function AccountsSyncScreen({
             dataUrl: f.dataUrl,
             createdAt: parsed.exportedAt || new Date().toISOString(),
           });
+          if (!ok) skippedFiles += 1;
         }
       }
-      onReplaceData(parsed.data);
+      onReplaceData(cleanData);
       setDeviceSyncOpen(false);
-      onToast('Archive importée et synchronisée !', 'success');
+      onToast(
+        skippedFiles > 0
+          ? `Archive importée (${skippedFiles} fichier${skippedFiles > 1 ? 's' : ''} non autorisé${skippedFiles > 1 ? 's' : ''} ignoré${skippedFiles > 1 ? 's' : ''}).`
+          : 'Archive importée et synchronisée !',
+        skippedFiles > 0 ? 'info' : 'success',
+      );
     } catch (error) {
       onToast(
         error instanceof Error ? error.message : 'Fichier JSON illisible.',
@@ -403,18 +522,34 @@ export function AccountsSyncScreen({
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
             Comptes &amp; Synchronisation
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {activeCount} compte{activeCount > 1 ? 's' : ''} renseigné{activeCount > 1 ? 's' : ''} sur {data.linkedAccounts.length} · Stockage 100 % local
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {linkedCount} application{linkedCount > 1 ? 's' : ''} liée{linkedCount > 1 ? 's' : ''} sur {data.linkedAccounts.length} · Stockage 100 % local
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+          >
+            <Link2 className="w-4 h-4" />
+            Choisir les applis
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddAppOpen(true)}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#131926] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Ajouter une appli
+          </button>
           <button
             type="button"
             onClick={() => openSyncForPlatform('Auto-détection')}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <ClipboardPaste className="w-4 h-4" />
-            Importer un récap (IA)
+            Importer (IA)
           </button>
           <button
             type="button"
@@ -433,6 +568,7 @@ export function AccountsSyncScreen({
         accessToken={gmailToken}
         isSigningIn={isSigningInGmail}
         authError={gmailAuthError}
+        enabledPlatforms={enabledPlatformNames}
         onSignIn={onGmailSignIn}
         onSignedOut={onGmailSignedOut}
         onTokenExpired={onGmailTokenExpired}
@@ -449,12 +585,12 @@ export function AccountsSyncScreen({
         </p>
       </section>
 
-      {/* Category filter */}
+      {/* Category & Link status filter */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setCategoryFilter('all')}
-          className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+          className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors tabular-nums ${
             categoryFilter === 'all'
               ? 'bg-slate-900 text-white dark:bg-blue-600'
               : 'bg-white dark:bg-[#131926] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
@@ -462,6 +598,30 @@ export function AccountsSyncScreen({
         >
           Toutes ({data.linkedAccounts.length})
         </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('linked')}
+          className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+            categoryFilter === 'linked'
+              ? 'bg-slate-900 text-white dark:bg-blue-600'
+              : 'bg-white dark:bg-[#131926] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          Liées ({linkedCount})
+        </button>
+        {unlinkedCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setCategoryFilter('unlinked')}
+            className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+              categoryFilter === 'unlinked'
+                ? 'bg-slate-900 text-white dark:bg-blue-600'
+                : 'bg-white dark:bg-[#131926] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            Non liées ({unlinkedCount})
+          </button>
+        )}
         {(Object.keys(ACCOUNT_CATEGORY_LABELS) as AccountCategory[]).map((cat) => (
           <button
             key={cat}
@@ -479,79 +639,133 @@ export function AccountsSyncScreen({
       </div>
 
       {/* Accounts grid */}
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {filteredAccounts.map((acc) => {
-          const st = STATUS_LABELS[acc.status];
-          return (
-            <article
-              key={acc.id}
-              className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-4 flex flex-col justify-between gap-4"
-            >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <PlatformMark name={acc.platform} size="md" />
-                    <div className="min-w-0">
-                      <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                        {acc.platform}
-                      </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {ACCOUNT_CATEGORY_LABELS[acc.category]} ·{' '}
-                        <span className={`font-semibold ${st.className}`}>{st.label}</span>
-                      </p>
+      {filteredAccounts.length === 0 ? (
+        <div className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+          Aucune application dans ce filtre.
+        </div>
+      ) : (
+        <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filteredAccounts.map((acc) => {
+            const st = STATUS_LABELS[acc.status];
+            const linked = isAccountLinked(acc);
+            const safeUrl = getSafeExternalUrl(acc.officialUrl);
+            return (
+              <article
+                key={acc.id}
+                className={`rounded-2xl bg-white dark:bg-[#131926] border p-4 flex flex-col justify-between gap-4 transition-opacity ${
+                  linked
+                    ? 'border-slate-200/80 dark:border-slate-800 opacity-100'
+                    : 'border-slate-200/50 dark:border-slate-800/60 opacity-65'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <PlatformMark name={acc.platform} size="md" />
+                      <div className="min-w-0">
+                        <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                          {acc.platform}
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {ACCOUNT_CATEGORY_LABELS[acc.category]} ·{' '}
+                          <span className={`font-semibold ${linked ? st.className : 'text-slate-400 dark:text-slate-500'}`}>
+                            {linked ? st.label : 'Non liée'}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {safeUrl && (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors"
+                          title={`Ouvrir ${acc.platform}`}
+                          aria-label={`Ouvrir ${acc.platform}`}
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      )}
+                      {acc.isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteApp(acc)}
+                          className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                          title={`Supprimer ${acc.platform}`}
+                          aria-label={`Supprimer ${acc.platform}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <a
-                    href={acc.officialUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors shrink-0"
-                    title={`Ouvrir ${acc.platform}`}
-                    aria-label={`Ouvrir ${acc.platform}`}
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                  </a>
-                </div>
 
-                <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-                  <p className="truncate">
-                    Identifiant :{' '}
-                    <span className="font-mono text-slate-800 dark:text-slate-200">
-                      {acc.loginHint || 'Non renseigné'}
+                  {/* Link toggle row */}
+                  <div className="flex items-center justify-between py-2 border-y border-slate-100 dark:border-slate-800/80">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      {linked ? 'Liée à mon hub & Gmail' : 'Ignorée par la synchro'}
                     </span>
-                  </p>
-                  {acc.memberId && (
-                    <p className="truncate">
-                      N° membre : <span className="font-mono">{acc.memberId}</span>
-                    </p>
-                  )}
-                  <p className="text-slate-500 dark:text-slate-400">
-                    Dernière synchro :{' '}
-                    {acc.lastSyncedAt ? formatDateFR(acc.lastSyncedAt.slice(0, 10)) : 'Jamais'}
-                  </p>
-                </div>
-              </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={linked}
+                      aria-label={linked ? `Dissocier ${acc.platform}` : `Lier ${acc.platform}`}
+                      onClick={() => handleToggleLinked(acc)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 ${
+                        linked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-150 mt-0.5 ${
+                          linked ? 'translate-x-[22px]' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
 
-              <div className="flex items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => openEdit(acc)}
-                  className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
-                >
-                  Configurer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openSyncForPlatform(acc.platform)}
-                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
-                >
-                  Synchroniser
-                </button>
-              </div>
-            </article>
-          );
-        })}
-      </section>
+                  <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                    <p className="truncate">
+                      Identifiant :{' '}
+                      <span className="font-mono text-slate-800 dark:text-slate-200">
+                        {acc.loginHint || 'Non renseigné'}
+                      </span>
+                    </p>
+                    {acc.memberId && (
+                      <p className="truncate">
+                        N° membre : <span className="font-mono">{acc.memberId}</span>
+                      </p>
+                    )}
+                    <p className="text-slate-500 dark:text-slate-400">
+                      Dernière synchro :{' '}
+                      {acc.lastSyncedAt ? formatDateFR(acc.lastSyncedAt.slice(0, 10)) : 'Jamais'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => openEdit(acc)}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
+                  >
+                    Configurer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSyncForPlatform(acc.platform)}
+                    disabled={!linked}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    Synchroniser
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
 
       {/* Sync history */}
       <section className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5">
@@ -677,7 +891,7 @@ export function AccountsSyncScreen({
               className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
             >
               <option value="Auto-détection">Auto-détection</option>
-              {data.linkedAccounts.map((a) => (
+              {linkedAccountsList.map((a) => (
                 <option key={a.id} value={a.platform}>{a.platform}</option>
               ))}
             </select>
@@ -839,6 +1053,175 @@ export function AccountsSyncScreen({
           </div>
         </div>
       </ModalSheet>
+
+      {/* Choose Linked Apps Modal */}
+      <ModalSheet
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title="Choisir les applications liées"
+        subtitle={`${linkedCount} sur ${data.linkedAccounts.length} sélectionnée${linkedCount > 1 ? 's' : ''} — filtre aussi la recherche Gmail`}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onSetAllLinked(true);
+                onToast('Toutes les applications sont maintenant liées.', 'success');
+              }}
+              className="flex-1 min-h-[40px] px-3 rounded-xl bg-blue-600/10 text-blue-700 dark:text-blue-300 hover:bg-blue-600/20 text-xs font-semibold transition-colors"
+            >
+              Tout lier
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSetAllLinked(false);
+                onToast('Toutes les applications ont été dissociées.', 'info');
+              }}
+              className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
+            >
+              Tout délier
+            </button>
+          </div>
+
+          <div className="space-y-4 max-h-[55dvh] overflow-y-auto pr-1">
+            {(Object.keys(ACCOUNT_CATEGORY_LABELS) as AccountCategory[]).map((cat) => {
+              const items = data.linkedAccounts.filter((a) => a.category === cat);
+              if (items.length === 0) return null;
+              return (
+                <div key={cat} className="space-y-2">
+                  <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                    {ACCOUNT_CATEGORY_LABELS[cat]}
+                  </p>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+                    {items.map((acc) => {
+                      const linked = isAccountLinked(acc);
+                      return (
+                        <label
+                          key={acc.id}
+                          className="flex items-center justify-between gap-3 px-3.5 py-3 bg-white dark:bg-[#131926] hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-3 min-w-0">
+                            <PlatformMark name={acc.platform} size="sm" />
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {acc.platform}
+                            </span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={linked}
+                            onChange={() => handleToggleLinked(acc)}
+                            className="h-5 w-5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPickerOpen(false)}
+            className="w-full min-h-[46px] rounded-xl bg-slate-900 dark:bg-blue-600 text-white text-sm font-bold"
+          >
+            Valider ma sélection ({linkedCount})
+          </button>
+        </div>
+      </ModalSheet>
+
+      {/* Add Custom App Modal */}
+      <ModalSheet
+        open={addAppOpen}
+        onClose={() => setAddAppOpen(false)}
+        title="Ajouter une application"
+        subtitle="Ajoutez n’importe quelle autre appli de cashback, fidélité ou bons plans"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleCreateCustomApp} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              Nom de l’application ou enseigne
+            </label>
+            <input
+              type="text"
+              required
+              value={newAppName}
+              onChange={(e) => setNewAppName(e.target.value)}
+              placeholder="Ex : EBuyClub, Widilo, Lidl Plus, Leclerc…"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              Catégorie
+            </label>
+            <select
+              value={newAppCategory}
+              onChange={(e) => setNewAppCategory(e.target.value as AccountCategory)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
+            >
+              {(Object.keys(ACCOUNT_CATEGORY_LABELS) as AccountCategory[]).map((cat) => (
+                <option key={cat} value={cat}>{ACCOUNT_CATEGORY_LABELS[cat]}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              Site officiel (optionnel)
+            </label>
+            <input
+              type="text"
+              value={newAppUrl}
+              onChange={(e) => setNewAppUrl(e.target.value)}
+              placeholder="Ex : https://www.ebuyclub.com"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              E-mail / identifiant repère (sans mot de passe)
+            </label>
+            <input
+              type="text"
+              value={newAppHint}
+              onChange={(e) => setNewAppHint(e.target.value)}
+              placeholder="Ex : moi@exemple.fr"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full min-h-[48px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold transition-colors"
+          >
+            Ajouter et lier l’application
+          </button>
+        </form>
+      </ModalSheet>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteApp)}
+        title="Supprimer cette application ?"
+        description={
+          pendingDeleteApp
+            ? `${pendingDeleteApp.platform} sera retirée de votre liste d’applications liées.`
+            : ''
+        }
+        confirmLabel="Supprimer"
+        destructive
+        onCancel={() => setPendingDeleteApp(null)}
+        onConfirm={() => {
+          if (pendingDeleteApp) {
+            onDeleteAccount(pendingDeleteApp.id);
+            onToast(`${pendingDeleteApp.platform} supprimée.`, 'info');
+            setPendingDeleteApp(null);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -9,10 +9,23 @@ export interface StoredPinCredential {
   updatedAt: string;
 }
 
+export type AssociatedAccountProvider = 'google' | 'apple';
+
+export interface AssociatedAccountInfo {
+  provider: AssociatedAccountProvider;
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  associatedAt: string;
+}
+
 export interface StoredBiometricCredential {
   credentialId: string; // base64url encoded opaque WebAuthn credential ID
   label: string;
   registeredAt: string;
+  accountUid?: string;
+  accountProvider?: AssociatedAccountProvider;
+  accountLabel?: string;
 }
 
 export interface AppLockConfig {
@@ -21,6 +34,7 @@ export interface AppLockConfig {
   autoLockDelay: AutoLockDelay;
   pin: StoredPinCredential | null;
   biometric: StoredBiometricCredential | null;
+  associatedAccount: AssociatedAccountInfo | null;
   failedAttempts: number;
   lockedUntil: number | null; // epoch ms
 }
@@ -34,6 +48,19 @@ export interface BiometricCapability {
 
 const LOCK_CONFIG_KEY = 'mon-hub-bons-plans-lock-v1';
 const PBKDF2_ITERATIONS = 120_000;
+const PBKDF2_MIN_ITERATIONS = 100_000;
+const PBKDF2_MAX_ITERATIONS = 500_000;
+const MAX_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes max
+
+function isValidHex(value: unknown, minLen: number, maxLen: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= minLen &&
+    value.length <= maxLen &&
+    value.length % 2 === 0 &&
+    /^[0-9a-fA-F]+$/.test(value)
+  );
+}
 
 export const DEFAULT_LOCK_CONFIG: AppLockConfig = {
   enabled: false,
@@ -41,6 +68,7 @@ export const DEFAULT_LOCK_CONFIG: AppLockConfig = {
   autoLockDelay: '1m',
   pin: null,
   biometric: null,
+  associatedAccount: null,
   failedAttempts: 0,
   lockedUntil: null,
 };
@@ -73,9 +101,12 @@ export function loadLockConfig(): AppLockConfig {
           : '1m',
       pin:
         parsed.pin &&
-        typeof parsed.pin.saltHex === 'string' &&
-        typeof parsed.pin.hashHex === 'string' &&
+        isValidHex(parsed.pin.saltHex, 32, 128) &&
+        isValidHex(parsed.pin.hashHex, 64, 64) &&
         typeof parsed.pin.iterations === 'number' &&
+        Number.isInteger(parsed.pin.iterations) &&
+        parsed.pin.iterations >= PBKDF2_MIN_ITERATIONS &&
+        parsed.pin.iterations <= PBKDF2_MAX_ITERATIONS &&
         (parsed.pin.length === 4 || parsed.pin.length === 6)
           ? parsed.pin
           : null,
@@ -83,15 +114,56 @@ export function loadLockConfig(): AppLockConfig {
         parsed.biometric &&
         typeof parsed.biometric.credentialId === 'string' &&
         typeof parsed.biometric.label === 'string'
-          ? parsed.biometric
+          ? {
+              credentialId: parsed.biometric.credentialId,
+              label: parsed.biometric.label,
+              registeredAt: parsed.biometric.registeredAt || new Date().toISOString(),
+              accountUid:
+                typeof parsed.biometric.accountUid === 'string'
+                  ? parsed.biometric.accountUid
+                  : undefined,
+              accountProvider:
+                parsed.biometric.accountProvider === 'google' ||
+                parsed.biometric.accountProvider === 'apple'
+                  ? parsed.biometric.accountProvider
+                  : undefined,
+              accountLabel:
+                typeof parsed.biometric.accountLabel === 'string'
+                  ? parsed.biometric.accountLabel
+                  : undefined,
+            }
+          : null,
+      associatedAccount:
+        parsed.associatedAccount &&
+        (parsed.associatedAccount.provider === 'google' ||
+          parsed.associatedAccount.provider === 'apple') &&
+        typeof parsed.associatedAccount.uid === 'string'
+          ? {
+              provider: parsed.associatedAccount.provider,
+              uid: parsed.associatedAccount.uid,
+              email:
+                typeof parsed.associatedAccount.email === 'string'
+                  ? parsed.associatedAccount.email
+                  : null,
+              displayName:
+                typeof parsed.associatedAccount.displayName === 'string'
+                  ? parsed.associatedAccount.displayName
+                  : null,
+              associatedAt:
+                typeof parsed.associatedAccount.associatedAt === 'string'
+                  ? parsed.associatedAccount.associatedAt
+                  : new Date().toISOString(),
+            }
           : null,
       failedAttempts:
         typeof parsed.failedAttempts === 'number' && parsed.failedAttempts >= 0
           ? Math.floor(parsed.failedAttempts)
           : 0,
       lockedUntil:
-        typeof parsed.lockedUntil === 'number' && parsed.lockedUntil > 0
-          ? parsed.lockedUntil
+        typeof parsed.lockedUntil === 'number' &&
+        Number.isFinite(parsed.lockedUntil) &&
+        parsed.lockedUntil > 0
+          ? Math.min(parsed.lockedUntil, Date.now() + MAX_COOLDOWN_MS)
           : null,
     };
   } catch {
@@ -214,6 +286,15 @@ export async function verifyPinCredential(
 ): Promise<boolean> {
   if (!globalThis.crypto?.subtle) return false;
   if (!/^\d{4}$|^\d{6}$/.test(pin)) return false;
+  if (
+    !isValidHex(credential.saltHex, 32, 128) ||
+    !isValidHex(credential.hashHex, 64, 64) ||
+    !Number.isInteger(credential.iterations) ||
+    credential.iterations < PBKDF2_MIN_ITERATIONS ||
+    credential.iterations > PBKDF2_MAX_ITERATIONS
+  ) {
+    return false;
+  }
   try {
     const salt = hexToBytes(credential.saltHex);
     const derived = await derivePinHashHex(pin, salt, credential.iterations);
@@ -323,7 +404,15 @@ function mapWebAuthnError(error: unknown, fallbackLabel: string): string {
     : `Échec de la vérification ${fallbackLabel}.`;
 }
 
-export async function registerBiometricCredential(): Promise<StoredBiometricCredential> {
+export function formatAssociatedAccountLabel(account: AssociatedAccountInfo): string {
+  const providerName = account.provider === 'apple' ? 'Apple' : 'Google';
+  const identity = account.email || account.displayName || 'Compte vérifié';
+  return `${providerName} · ${identity}`;
+}
+
+export async function registerBiometricCredential(
+  account?: AssociatedAccountInfo | null,
+): Promise<StoredBiometricCredential> {
   const capability = await getBiometricCapability();
   if (!capability.supported) {
     throw new Error(capability.reason || 'Biométrie indisponible sur cet appareil.');
@@ -331,8 +420,14 @@ export async function registerBiometricCredential(): Promise<StoredBiometricCred
 
   const challenge = new Uint8Array(32);
   crypto.getRandomValues(challenge);
-  const userId = new Uint8Array(16);
-  crypto.getRandomValues(userId);
+  const encoder = new TextEncoder();
+  const userId = account?.uid
+    ? encoder.encode(account.uid).slice(0, 64)
+    : crypto.getRandomValues(new Uint8Array(16));
+  const userName = account?.email || account?.uid || 'local-user@mon-hub';
+  const userDisplayName = account
+    ? `${account.displayName || account.email || 'Mon compte'} (${account.provider === 'apple' ? 'Apple' : 'Google'})`
+    : 'Mon Hub Bons Plans';
 
   try {
     const credential = (await navigator.credentials.create({
@@ -344,8 +439,8 @@ export async function registerBiometricCredential(): Promise<StoredBiometricCred
         },
         user: {
           id: toArrayBuffer(userId),
-          name: 'local-user@mon-hub',
-          displayName: 'Mon Hub Bons Plans',
+          name: userName,
+          displayName: userDisplayName,
         },
         pubKeyCredParams: [
           { type: 'public-key', alg: -7 }, // ES256
@@ -369,6 +464,9 @@ export async function registerBiometricCredential(): Promise<StoredBiometricCred
       credentialId: bytesToBase64Url(new Uint8Array(credential.rawId)),
       label: capability.label,
       registeredAt: new Date().toISOString(),
+      accountUid: account?.uid,
+      accountProvider: account?.provider,
+      accountLabel: account ? formatAssociatedAccountLabel(account) : undefined,
     };
   } catch (error) {
     throw new Error(mapWebAuthnError(error, capability.label));
@@ -387,7 +485,7 @@ export async function verifyBiometricCredential(
   crypto.getRandomValues(challenge);
 
   try {
-    const assertion = await navigator.credentials.get({
+    const assertion = (await navigator.credentials.get({
       publicKey: {
         challenge: toArrayBuffer(challenge),
         rpId: window.location.hostname,
@@ -401,8 +499,10 @@ export async function verifyBiometricCredential(
         userVerification: 'required',
         timeout: 60_000,
       },
-    });
-    return assertion !== null;
+    })) as PublicKeyCredential | null;
+    if (!assertion) return false;
+    const returnedId = bytesToBase64Url(new Uint8Array(assertion.rawId));
+    return returnedId === stored.credentialId;
   } catch (error) {
     throw new Error(mapWebAuthnError(error, stored.label));
   }

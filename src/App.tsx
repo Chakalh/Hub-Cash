@@ -31,11 +31,15 @@ import {
   loadLockConfig,
   saveLockConfig,
   type AppLockConfig,
+  type AssociatedAccountInfo,
 } from './services/appLock';
 import {
+  appleSignIn,
   clearAccessToken,
+  googleAssociateSignIn,
   googleSignIn,
   initGoogleAuth,
+  mapAuthErrorMessage,
 } from './services/googleAuth';
 import { clearAllLocalFiles } from './storage/fileStorage';
 import {
@@ -216,6 +220,45 @@ export default function App() {
     setGmailAuthError('La session Gmail a expiré. Reconnectez-vous pour relancer la lecture.');
   }, []);
 
+  const handleAssociateGoogle = useCallback(async (): Promise<AssociatedAccountInfo | null> => {
+    try {
+      const { user, accessToken } = await googleAssociateSignIn();
+      setGmailUser(user);
+      if (accessToken) {
+        setGmailToken(accessToken);
+      }
+      setGmailAuthError(null);
+      return {
+        provider: 'google',
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        associatedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      throw new Error(mapAuthErrorMessage(error, 'Google'));
+    }
+  }, []);
+
+  const handleAssociateApple = useCallback(async (): Promise<AssociatedAccountInfo | null> => {
+    try {
+      const { user } = await appleSignIn();
+      clearAccessToken();
+      setGmailToken(null);
+      setGmailUser(user);
+      setGmailAuthError(null);
+      return {
+        provider: 'apple',
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        associatedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      throw new Error(mapAuthErrorMessage(error, 'Apple'));
+    }
+  }, []);
+
   const handleQuickAction = (action: QuickActionType) => {
     if (action === 'coupon-manual') {
       setActiveTab('coupons');
@@ -277,6 +320,8 @@ export default function App() {
         <AppLockScreen
           mode={lockActive ? 'unlock' : 'setup'}
           config={lockConfig}
+          onAssociateGoogle={handleAssociateGoogle}
+          onAssociateApple={handleAssociateApple}
           onUpdateConfig={handleUpdateLockConfig}
           onUnlock={() => setIsUnlocked(true)}
           onDismissSetup={() => {
@@ -434,6 +479,7 @@ export default function App() {
           {activeTab === 'coupons' && (
             <CouponsScreen
               coupons={data.coupons}
+              linkedAccounts={data.linkedAccounts}
               aiSettings={aiSettings}
               onAdd={(coupon) =>
                 setData((prev) => ({ ...prev, coupons: [coupon, ...prev.coupons] }))
@@ -459,6 +505,7 @@ export default function App() {
           {activeTab === 'reimbursements' && (
             <ReimbursementsScreen
               offers={data.reimbursements}
+              linkedAccounts={data.linkedAccounts}
               aiSettings={aiSettings}
               onAdd={(offer) =>
                 setData((prev) => ({
@@ -490,6 +537,7 @@ export default function App() {
               accounts={data.cashbackAccounts}
               entries={data.cashbackEntries}
               cards={data.loyaltyCards}
+              linkedAccounts={data.linkedAccounts}
               onAddCashbackEntry={(entry) =>
                 setData((prev) => ({
                   ...prev,
@@ -529,7 +577,20 @@ export default function App() {
           {activeTab === 'tests' && (
             <ProductTestsScreen
               tests={data.productTests}
+              isProgramLinked={
+                data.linkedAccounts.find((a) => a.platform === 'Mon Avis Le Rend Gratuit')
+                  ?.enabled !== false
+              }
               aiSettings={aiSettings}
+              onEnableProgram={() => {
+                setData((prev) => ({
+                  ...prev,
+                  linkedAccounts: prev.linkedAccounts.map((a) =>
+                    a.platform === 'Mon Avis Le Rend Gratuit' ? { ...a, enabled: true } : a,
+                  ),
+                }));
+                showToast('Mon Avis Le Rend Gratuit réactivé.', 'success');
+              }}
               onAdd={(test) =>
                 setData((prev) => ({
                   ...prev,
@@ -574,6 +635,56 @@ export default function App() {
                   ),
                 }))
               }
+              onAddAccount={(account) =>
+                setData((prev) => {
+                  const needsCashbackCard =
+                    account.category === 'cashback' &&
+                    !prev.cashbackAccounts.some(
+                      (c) => c.platform.toLowerCase() === account.platform.toLowerCase(),
+                    );
+                  return {
+                    ...prev,
+                    linkedAccounts: [...prev.linkedAccounts, account],
+                    cashbackAccounts: needsCashbackCard
+                      ? [
+                          ...prev.cashbackAccounts,
+                          {
+                            id: `cb-custom-${Date.now()}`,
+                            platform: account.platform,
+                            label: account.platform,
+                            balance: 0,
+                            pendingBalance: 0,
+                            color: '#0EA5E9',
+                            updatedAt: new Date().toISOString(),
+                          },
+                        ]
+                      : prev.cashbackAccounts,
+                  };
+                })
+              }
+              onDeleteAccount={(id) =>
+                setData((prev) => {
+                  const target = prev.linkedAccounts.find((a) => a.id === id);
+                  return {
+                    ...prev,
+                    linkedAccounts: prev.linkedAccounts.filter((a) => a.id !== id),
+                    cashbackAccounts: target?.isCustom
+                      ? prev.cashbackAccounts.filter(
+                          (c) => c.platform.toLowerCase() !== target.platform.toLowerCase(),
+                        )
+                      : prev.cashbackAccounts,
+                  };
+                })
+              }
+              onSetAllLinked={(linked) =>
+                setData((prev) => ({
+                  ...prev,
+                  linkedAccounts: prev.linkedAccounts.map((a) => ({
+                    ...a,
+                    enabled: linked,
+                  })),
+                }))
+              }
               onApplyImport={(updater) => setData((prev) => updater(prev))}
               onReplaceData={setData}
               onToast={showToast}
@@ -594,6 +705,9 @@ export default function App() {
               onGmailTokenExpired={handleGmailTokenExpired}
               onOpenAccountsSync={() => setActiveTab('accounts')}
               lockConfig={lockConfig}
+              currentAuthUser={gmailUser}
+              onAssociateGoogle={handleAssociateGoogle}
+              onAssociateApple={handleAssociateApple}
               onUpdateLockConfig={handleUpdateLockConfig}
               onLockNow={() => setIsUnlocked(false)}
               onChangeTheme={setThemeMode}

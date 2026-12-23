@@ -26,6 +26,7 @@ interface GmailSyncCardProps {
   onSignedOut: () => void;
   onTokenExpired: () => void;
   onImportEmail?: (message: GmailDealMessage) => void;
+  enabledPlatforms?: string[];
   compact?: boolean;
   onToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -39,6 +40,7 @@ export function GmailSyncCard({
   onSignedOut,
   onTokenExpired,
   onImportEmail,
+  enabledPlatforms,
   compact = false,
   onToast,
 }: GmailSyncCardProps) {
@@ -52,10 +54,15 @@ export function GmailSyncCard({
       onTokenExpired();
       return;
     }
+    if (enabledPlatforms && enabledPlatforms.length === 0) {
+      setFetchError('Sélectionnez au moins une application liée avant de synchroniser Gmail.');
+      onToast?.('Aucune application liée sélectionnée.', 'info');
+      return;
+    }
     setLoadingEmails(true);
     setFetchError(null);
     try {
-      const results = await fetchDealEmailsFromGmail(accessToken, 12);
+      const results = await fetchDealEmailsFromGmail(accessToken, 12, enabledPlatforms);
       setMessages(results);
       setHasSearched(true);
       if (results.length > 0) {
@@ -89,7 +96,7 @@ export function GmailSyncCard({
     <section className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
-          {isConnected && user?.photoURL ? (
+          {isConnected && user?.photoURL && /^https:\/\//i.test(user.photoURL) ? (
             <img
               src={user.photoURL}
               alt={user.displayName || user.email || 'Profil Google'}
@@ -107,8 +114,12 @@ export function GmailSyncCard({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
               {isConnected
-                ? `${user?.email || ''} · Lecture seule pour détecter vos confirmations de bons plans.`
-                : 'Connectez votre compte Gmail après installation pour importer vos e-mails de confirmation (iGraal, Poulpeo, Joko, Shopmium, Coupon Network, Carrefour, Ma Vie en Couleurs…).'}
+                ? `${user?.email || ''} · Lecture seule${
+                    enabledPlatforms
+                      ? ` · ${enabledPlatforms.length} appli${enabledPlatforms.length > 1 ? 's' : ''} liée${enabledPlatforms.length > 1 ? 's' : ''} surveillée${enabledPlatforms.length > 1 ? 's' : ''}`
+                      : ' pour détecter vos confirmations de bons plans.'
+                  }`
+                : 'Connectez votre compte Gmail après installation pour importer vos e-mails de confirmation selon les applications que vous choisissez de lier.'}
             </p>
           </div>
         </div>

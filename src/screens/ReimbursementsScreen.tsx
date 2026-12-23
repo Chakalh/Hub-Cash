@@ -20,14 +20,15 @@ import {
   deleteLocalFile,
   formatBytes,
   getLocalFile,
+  isSafeAttachmentDataUrl,
   saveLocalFile,
   type StoredFileRecord,
 } from '../storage/fileStorage';
 import { formatEuro, formatExpiryLabel } from '../storage/localStore';
 import {
-  REIMBURSEMENT_PLATFORMS,
   REIMBURSEMENT_STATUS_META,
   type AISettings,
+  type LinkedAccount,
   type ReimbursementOffer,
   type ReimbursementPlatform,
   type ReimbursementStatus,
@@ -35,6 +36,7 @@ import {
 
 interface ReimbursementsScreenProps {
   offers: ReimbursementOffer[];
+  linkedAccounts: LinkedAccount[];
   aiSettings: AISettings;
   onAdd: (offer: ReimbursementOffer) => void;
   onUpdate: (offer: ReimbursementOffer) => void;
@@ -45,6 +47,7 @@ interface ReimbursementsScreenProps {
 
 export function ReimbursementsScreen({
   offers,
+  linkedAccounts,
   aiSettings,
   onAdd,
   onUpdate,
@@ -89,12 +92,46 @@ export function ReimbursementsScreen({
     }
   }, [openAddTrigger]);
 
+  const availablePlatforms = useMemo<string[]>(() => {
+    const enabledReimb = linkedAccounts.filter(
+      (a) =>
+        a.enabled !== false &&
+        (a.category === 'reimbursement' || a.platform === 'Ma Vie en Couleurs'),
+    );
+    return Array.from(new Set(enabledReimb.map((a) => a.platform)));
+  }, [linkedAccounts]);
+
+  const isPlatformVisible = useMemo(() => {
+    const linkedSet = new Set(
+      linkedAccounts.filter((a) => a.enabled !== false).map((a) => a.platform.toLowerCase()),
+    );
+    return (p: string) => {
+      const norm = p.toLowerCase();
+      const known = linkedAccounts.some((a) => a.platform.toLowerCase() === norm);
+      return known ? linkedSet.has(norm) : true;
+    };
+  }, [linkedAccounts]);
+
+  useEffect(() => {
+    if (platformFilter !== 'all' && !availablePlatforms.includes(platformFilter)) {
+      setPlatformFilter('all');
+    }
+    if (availablePlatforms.length > 0 && !availablePlatforms.includes(platform)) {
+      setPlatform(availablePlatforms[0]);
+    }
+  }, [availablePlatforms, platform, platformFilter]);
+
+  const visibleOffers = useMemo(
+    () => offers.filter((o) => isPlatformVisible(o.platform)),
+    [offers, isPlatformVisible],
+  );
+
   const totals = useMemo(() => {
-    const toBuy = offers.filter((o) => o.status === 'to_buy').reduce((a, o) => a + o.amount, 0);
-    const submitted = offers
+    const toBuy = visibleOffers.filter((o) => o.status === 'to_buy').reduce((a, o) => a + o.amount, 0);
+    const submitted = visibleOffers
       .filter((o) => o.status === 'submitted')
       .reduce((a, o) => a + o.amount, 0);
-    const refunded = offers
+    const refunded = visibleOffers
       .filter((o) => o.status === 'refunded')
       .reduce((a, o) => a + o.amount, 0);
     return {
@@ -103,15 +140,15 @@ export function ReimbursementsScreen({
       pendingTotal: toBuy + submitted,
       refunded,
     };
-  }, [offers]);
+  }, [visibleOffers]);
 
   const filteredOffers = useMemo(() => {
-    return offers.filter((o) => {
+    return visibleOffers.filter((o) => {
       if (platformFilter !== 'all' && o.platform !== platformFilter) return false;
       if (statusFilter !== 'all' && o.status !== statusFilter) return false;
       return true;
     });
-  }, [offers, platformFilter, statusFilter]);
+  }, [visibleOffers, platformFilter, statusFilter]);
 
   const handleCycleStatus = (offer: ReimbursementOffer) => {
     const nextStatus = REIMBURSEMENT_STATUS_META[offer.status].next;
@@ -258,7 +295,9 @@ export function ReimbursementsScreen({
             Remboursements & Courses
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Shopmium, Coupon Network, Fidme Courses et Ma Vie en Couleurs
+            {availablePlatforms.length > 0
+              ? availablePlatforms.join(', ')
+              : 'Aucune application de remboursement liée'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -340,7 +379,7 @@ export function ReimbursementsScreen({
           >
             Toutes applis
           </button>
-          {REIMBURSEMENT_PLATFORMS.map((p) => (
+          {availablePlatforms.map((p) => (
             <button
               key={p}
               type="button"
@@ -527,7 +566,7 @@ export function ReimbursementsScreen({
                 onChange={(e) => setPlatform(e.target.value as ReimbursementPlatform)}
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
               >
-                {REIMBURSEMENT_PLATFORMS.map((p) => (
+                {(availablePlatforms.length > 0 ? availablePlatforms : ['Autre']).map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>
@@ -679,13 +718,17 @@ export function ReimbursementsScreen({
         subtitle={previewFile ? formatBytes(previewFile.size) : undefined}
         maxWidth="max-w-2xl"
       >
-        {previewFile && (
+        {previewFile && isSafeAttachmentDataUrl(previewFile.dataUrl, previewFile.mimeType) ? (
           <img
             src={previewFile.dataUrl}
             alt={previewFile.name}
             className="w-full max-h-[70dvh] object-contain rounded-xl bg-slate-100 dark:bg-slate-900"
           />
-        )}
+        ) : previewFile ? (
+          <p className="text-sm text-rose-600 dark:text-rose-400">
+            Ce fichier ne peut pas être affiché car son format n’est pas autorisé.
+          </p>
+        ) : null}
       </ModalSheet>
 
       <ConfirmDialog

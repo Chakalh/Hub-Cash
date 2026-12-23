@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  CheckCircle2,
   Delete,
   Fingerprint,
   KeyRound,
@@ -9,8 +10,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { AppLockSetupModal } from './AppLockSetupModal';
+import { AppleBrandMark, GoogleBrandMark } from './AuthProviderMarks';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
+  formatAssociatedAccountLabel,
   getBiometricCapability,
   getCooldownMsForAttempts,
   getRemainingCooldownSeconds,
@@ -18,6 +21,7 @@ import {
   verifyBiometricCredential,
   verifyPinCredential,
   type AppLockConfig,
+  type AssociatedAccountInfo,
   type BiometricCapability,
   type StoredPinCredential,
 } from '../services/appLock';
@@ -25,6 +29,8 @@ import {
 interface AppLockScreenProps {
   mode: 'setup' | 'unlock';
   config: AppLockConfig;
+  onAssociateGoogle: () => Promise<AssociatedAccountInfo | null>;
+  onAssociateApple: () => Promise<AssociatedAccountInfo | null>;
   onUpdateConfig: (updater: (prev: AppLockConfig) => AppLockConfig) => void;
   onUnlock: () => void;
   onDismissSetup: () => void;
@@ -37,6 +43,8 @@ const KEYPAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'bio', '0', 'del'] 
 export function AppLockScreen({
   mode,
   config,
+  onAssociateGoogle,
+  onAssociateApple,
   onUpdateConfig,
   onUnlock,
   onDismissSetup,
@@ -50,6 +58,8 @@ export function AppLockScreen({
   const [checkingPin, setCheckingPin] = useState(false);
   const [checkingBio, setCheckingBio] = useState(false);
   const [enrollingBio, setEnrollingBio] = useState(false);
+  const [assocBusy, setAssocBusy] = useState<'google' | 'apple' | null>(null);
+  const [reauthBusy, setReauthBusy] = useState(false);
   const [setupPinOpen, setSetupPinOpen] = useState(false);
   const [forgotConfirmOpen, setForgotConfirmOpen] = useState(false);
   const [cooldownSec, setCooldownSec] = useState(() => getRemainingCooldownSeconds(config));
@@ -65,7 +75,6 @@ export function AppLockScreen({
     };
   }, []);
 
-  // Countdown tick for failed-attempt cooldown
   useEffect(() => {
     const sync = () => setCooldownSec(getRemainingCooldownSeconds(config));
     sync();
@@ -185,7 +194,6 @@ export function AppLockScreen({
     setPinValue((prev) => prev.slice(0, -1));
   }, [checkingPin]);
 
-  // Desktop keyboard support during PIN unlock
   useEffect(() => {
     if (mode !== 'unlock' || !config.pin || setupPinOpen || forgotConfirmOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -202,11 +210,61 @@ export function AppLockScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [config.pin, forgotConfirmOpen, mode, pressBackspace, pressDigit, setupPinOpen]);
 
+  const handleAssociateProvider = async (provider: 'google' | 'apple') => {
+    setAssocBusy(provider);
+    setError(null);
+    try {
+      const account =
+        provider === 'google' ? await onAssociateGoogle() : await onAssociateApple();
+      if (!account) return;
+      onUpdateConfig((prev) => ({
+        ...prev,
+        associatedAccount: account,
+      }));
+      onToast(
+        `Compte ${provider === 'apple' ? 'Apple' : 'Google'} associé. Activez maintenant la biométrie ou un code PIN.`,
+        'success',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Association impossible.');
+    } finally {
+      setAssocBusy(null);
+    }
+  };
+
+  const handleUnlockWithAssociatedAccount = async () => {
+    const associated = config.associatedAccount;
+    if (!associated || reauthBusy) return;
+    setReauthBusy(true);
+    setError(null);
+    try {
+      const verified =
+        associated.provider === 'google' ? await onAssociateGoogle() : await onAssociateApple();
+      if (!verified) return;
+      if (verified.uid !== associated.uid) {
+        setError(
+          `Ce compte ne correspond pas au compte ${associated.provider === 'apple' ? 'Apple' : 'Google'} associé à ce verrouillage.`,
+        );
+        return;
+      }
+      onUpdateConfig((prev) => ({
+        ...prev,
+        failedAttempts: 0,
+        lockedUntil: null,
+      }));
+      onUnlock();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Vérification du compte impossible.');
+    } finally {
+      setReauthBusy(false);
+    }
+  };
+
   const handleEnrollBiometric = async () => {
     setEnrollingBio(true);
     setError(null);
     try {
-      const cred = await registerBiometricCredential();
+      const cred = await registerBiometricCredential(config.associatedAccount);
       onUpdateConfig((prev) => ({
         ...prev,
         enabled: true,
@@ -215,7 +273,12 @@ export function AppLockScreen({
         failedAttempts: 0,
         lockedUntil: null,
       }));
-      onToast(`${cred.label} activé pour le démarrage.`, 'success');
+      onToast(
+        config.associatedAccount
+          ? `${cred.label} activé et lié à ${config.associatedAccount.provider === 'apple' ? 'Apple' : 'Google'}.`
+          : `${cred.label} activé pour le démarrage.`,
+        'success',
+      );
       onUnlock();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Activation biométrique impossible.');
@@ -239,11 +302,12 @@ export function AppLockScreen({
 
   const biometricLabel = config.biometric?.label ?? capability?.label ?? 'Face ID / Biométrie';
   const BiometricIcon = capability?.kind === 'faceid' ? ScanFace : Fingerprint;
+  const associated = config.associatedAccount;
 
   if (mode === 'setup') {
     return (
       <div className="min-h-dvh bg-[#F4F6FA] dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-5 py-10">
-        <div className="w-full max-w-md space-y-8 animate-fade-in">
+        <div className="w-full max-w-md space-y-6 animate-fade-in">
           <div className="flex flex-col items-center text-center space-y-4">
             <img
               src="/icon.svg"
@@ -255,59 +319,146 @@ export function AppLockScreen({
                 Protéger votre hub au démarrage
               </h1>
               <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-sm">
-                Verrouillez vos cartes de fidélité, tickets et cagnottes sur cet appareil avec un code PIN ou la biométrie.
+                Associez votre compte Google ou Apple puis activez le déverrouillage par biométrie ou code PIN.
               </p>
             </div>
           </div>
 
-          <div className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5 space-y-3">
-            <button
-              type="button"
-              onClick={() => {
-                setError(null);
-                setSetupPinOpen(true);
-              }}
-              className="w-full min-h-[56px] px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center justify-between gap-3 transition-colors"
-            >
-              <span className="flex items-center gap-3">
-                <KeyRound className="w-5 h-5 shrink-0" />
-                <span className="text-left">
-                  <span className="block text-sm font-bold">Configurer un code PIN</span>
-                  <span className="block text-xs font-normal text-blue-100">
-                    4 ou 6 chiffres · Stocké chiffré en local
-                  </span>
-                </span>
-              </span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
+          <div className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
+            {/* Step 1: Google / Apple Association */}
+            <div className="space-y-2.5">
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                1. Compte associé (optionnel mais recommandé)
+              </p>
 
-            <button
-              type="button"
-              onClick={() => void handleEnrollBiometric()}
-              disabled={enrollingBio || capability?.supported === false}
-              className="w-full min-h-[56px] px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold flex items-center justify-between gap-3 transition-colors disabled:opacity-55 disabled:cursor-not-allowed"
-            >
-              <span className="flex items-center gap-3">
-                {enrollingBio ? (
-                  <Loader2 className="w-5 h-5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-                ) : (
-                  <BiometricIcon className="w-5 h-5 shrink-0 text-blue-600 dark:text-blue-400" />
-                )}
-                <span className="text-left">
-                  <span className="block text-sm font-bold">
-                    Activer {biometricLabel}
-                  </span>
-                  <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">
-                    {capability === null
-                      ? 'Vérification du capteur...'
-                      : capability.supported
-                        ? 'Déverrouillage rapide natif de l’appareil'
-                        : 'Non disponible sur ce navigateur'}
+              {associated ? (
+                <div className="flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {associated.provider === 'apple' ? (
+                      <AppleBrandMark className="w-4 h-4 shrink-0 text-slate-900 dark:text-white" />
+                    ) : (
+                      <GoogleBrandMark className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 truncate">
+                      {formatAssociatedAccountLabel(associated)}
+                    </span>
+                  </div>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleAssociateProvider('google')}
+                    disabled={assocBusy !== null}
+                    className="min-h-[46px] px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-900 dark:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {assocBusy === 'google' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <GoogleBrandMark className="w-4 h-4 shrink-0" />
+                    )}
+                    Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleAssociateProvider('apple')}
+                    disabled={assocBusy !== null}
+                    className="min-h-[46px] px-3 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {assocBusy === 'apple' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <AppleBrandMark className="w-4 h-4 shrink-0" />
+                    )}
+                    Apple
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Biometric & PIN */}
+            <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                2. Mode de déverrouillage
+              </p>
+
+              <button
+                type="button"
+                onClick={() => void handleEnrollBiometric()}
+                disabled={enrollingBio || capability?.supported === false}
+                className={`w-full min-h-[56px] px-4 py-3 rounded-xl font-semibold flex items-center justify-between gap-3 transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
+                  associated && capability?.supported
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  {enrollingBio ? (
+                    <Loader2 className="w-5 h-5 shrink-0 animate-spin" />
+                  ) : (
+                    <BiometricIcon
+                      className={`w-5 h-5 shrink-0 ${
+                        associated && capability?.supported
+                          ? 'text-white'
+                          : 'text-blue-600 dark:text-blue-400'
+                      }`}
+                    />
+                  )}
+                  <span className="text-left">
+                    <span className="block text-sm font-bold">
+                      Activer {biometricLabel}
+                    </span>
+                    <span
+                      className={`block text-xs font-normal ${
+                        associated && capability?.supported
+                          ? 'text-blue-100'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {capability === null
+                        ? 'Vérification du capteur…'
+                        : capability.supported
+                          ? associated
+                            ? `Lié à votre compte ${associated.provider === 'apple' ? 'Apple' : 'Google'}`
+                            : 'Déverrouillage rapide natif'
+                          : 'Non disponible sur ce navigateur'}
+                    </span>
                   </span>
                 </span>
-              </span>
-              {capability?.supported && <ArrowRight className="w-4 h-4 shrink-0 text-slate-400" />}
-            </button>
+                {capability?.supported && <ArrowRight className="w-4 h-4 shrink-0" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setSetupPinOpen(true);
+                }}
+                className={`w-full min-h-[56px] px-4 py-3 rounded-xl font-semibold flex items-center justify-between gap-3 transition-colors ${
+                  associated && capability?.supported
+                    ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <KeyRound className="w-5 h-5 shrink-0" />
+                  <span className="text-left">
+                    <span className="block text-sm font-bold">Configurer un code PIN</span>
+                    <span
+                      className={`block text-xs font-normal ${
+                        associated && capability?.supported
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : 'text-blue-100'
+                      }`}
+                    >
+                      4 ou 6 chiffres · Stocké chiffré en local
+                    </span>
+                  </span>
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
 
             {capability?.supported === false && capability.reason && (
               <p className="text-xs text-slate-500 dark:text-slate-400 px-1 leading-relaxed">
@@ -352,7 +503,7 @@ export function AppLockScreen({
 
   return (
     <div className="min-h-dvh bg-[#F4F6FA] dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center px-5 py-8">
-      <div className="w-full max-w-xs sm:max-w-sm flex flex-col items-center space-y-7 animate-fade-in">
+      <div className="w-full max-w-xs sm:max-w-sm flex flex-col items-center space-y-6 animate-fade-in">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center space-y-3">
           <div className="relative">
@@ -369,6 +520,18 @@ export function AppLockScreen({
             <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               Mon Hub Bons Plans
             </h1>
+            {associated && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-center gap-1.5">
+                {associated.provider === 'apple' ? (
+                  <AppleBrandMark className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <GoogleBrandMark className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate max-w-[240px]">
+                  {formatAssociatedAccountLabel(associated)}
+                </span>
+              </p>
+            )}
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {hasPin
                 ? 'Saisissez votre code PIN pour déverrouiller'
@@ -379,7 +542,7 @@ export function AppLockScreen({
 
         {/* Biometric-only Unlock View */}
         {!hasPin && hasBio && (
-          <div className="w-full space-y-4">
+          <div className="w-full space-y-3">
             <button
               type="button"
               onClick={() => void handleBiometricUnlock(false)}
@@ -503,6 +666,27 @@ export function AppLockScreen({
               </button>
             )}
           </div>
+        )}
+
+        {/* Associated Account Re-verification Option */}
+        {associated && (
+          <button
+            type="button"
+            onClick={() => void handleUnlockWithAssociatedAccount()}
+            disabled={reauthBusy}
+            className="w-full min-h-[44px] px-4 rounded-xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+          >
+            {reauthBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : associated.provider === 'apple' ? (
+              <AppleBrandMark className="w-4 h-4 shrink-0" />
+            ) : (
+              <GoogleBrandMark className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              Vérifier avec {associated.provider === 'apple' ? 'Apple' : 'Google'}
+            </span>
+          </button>
         )}
 
         {/* Recovery Action */}

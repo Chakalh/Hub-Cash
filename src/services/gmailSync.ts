@@ -16,29 +16,62 @@ export class GmailAuthError extends Error {
   }
 }
 
-const DEAL_QUERY =
-  '(iGraal OR Poulpeo OR Joko OR Shopmium OR "Coupon Network" OR Fidme OR "Ma Vie en Couleurs" OR "La Belle Adresse" OR "Envie de Bien Manger" OR "Envie de Plus" OR "Mon Avis Le Rend Gratuit" OR Carrefour)';
-
-const PLATFORM_MATCHERS: Array<{ name: string; keywords: string[] }> = [
-  { name: 'iGraal', keywords: ['igraal'] },
-  { name: 'Poulpeo', keywords: ['poulpeo'] },
-  { name: 'Joko', keywords: ['joko'] },
-  { name: 'Shopmium', keywords: ['shopmium'] },
-  { name: 'Coupon Network', keywords: ['coupon network', 'couponnetwork'] },
-  { name: 'Fidme Courses', keywords: ['fidme courses'] },
-  { name: 'Fidme', keywords: ['fidme'] },
-  { name: 'Ma Vie en Couleurs', keywords: ['ma vie en couleurs', 'mavieencouleurs'] },
-  { name: 'La Belle Adresse', keywords: ['la belle adresse', 'labelleadresse'] },
-  { name: 'Envie de Bien Manger', keywords: ['envie de bien manger', 'enviedebienmanger'] },
-  { name: 'Envie de Plus', keywords: ['envie de plus', 'enviedeplus'] },
-  { name: 'Mon Avis Le Rend Gratuit', keywords: ['mon avis le rend gratuit', 'monavislerendgratuit'] },
-  { name: 'Carrefour', keywords: ['carrefour'] },
+const PLATFORM_MATCHERS: Array<{ name: string; keywords: string[]; queryTerm: string }> = [
+  { name: 'iGraal', keywords: ['igraal'], queryTerm: 'iGraal' },
+  { name: 'Poulpeo', keywords: ['poulpeo'], queryTerm: 'Poulpeo' },
+  { name: 'Joko', keywords: ['joko'], queryTerm: 'Joko' },
+  { name: 'Shopmium', keywords: ['shopmium'], queryTerm: 'Shopmium' },
+  { name: 'Coupon Network', keywords: ['coupon network', 'couponnetwork'], queryTerm: '"Coupon Network"' },
+  { name: 'Fidme Courses', keywords: ['fidme courses'], queryTerm: 'Fidme' },
+  { name: 'Fidme', keywords: ['fidme'], queryTerm: 'Fidme' },
+  { name: 'Ma Vie en Couleurs', keywords: ['ma vie en couleurs', 'mavieencouleurs'], queryTerm: '"Ma Vie en Couleurs"' },
+  { name: 'La Belle Adresse', keywords: ['la belle adresse', 'labelleadresse'], queryTerm: '"La Belle Adresse"' },
+  { name: 'Envie de Bien Manger', keywords: ['envie de bien manger', 'enviedebienmanger'], queryTerm: '"Envie de Bien Manger"' },
+  { name: 'Envie de Plus', keywords: ['envie de plus', 'enviedeplus'], queryTerm: '"Envie de Plus"' },
+  { name: 'Mon Avis Le Rend Gratuit', keywords: ['mon avis le rend gratuit', 'monavislerendgratuit'], queryTerm: '"Mon Avis Le Rend Gratuit"' },
+  { name: 'Carrefour', keywords: ['carrefour'], queryTerm: 'Carrefour' },
 ];
 
-function detectPlatform(from: string, subject: string, snippet: string): string {
+function sanitizeQueryTerm(name: string): string {
+  const cleaned = name.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.includes(' ') ? `"${cleaned}"` : cleaned;
+}
+
+function buildDealQuery(enabledPlatforms?: string[]): string {
+  if (!enabledPlatforms) {
+    const terms = Array.from(new Set(PLATFORM_MATCHERS.map((m) => m.queryTerm)));
+    return `(${terms.join(' OR ')})`;
+  }
+  const terms = new Set<string>();
+  for (const name of enabledPlatforms) {
+    const matched = PLATFORM_MATCHERS.find((m) => m.name.toLowerCase() === name.toLowerCase());
+    if (matched) {
+      terms.add(matched.queryTerm);
+    } else {
+      const safe = sanitizeQueryTerm(name);
+      if (safe) terms.add(safe);
+    }
+  }
+  if (terms.size === 0) return '';
+  return `(${Array.from(terms).join(' OR ')})`;
+}
+
+function detectPlatform(
+  from: string,
+  subject: string,
+  snippet: string,
+  enabledPlatforms?: string[],
+): string {
   const hay = `${from} ${subject} ${snippet}`.toLowerCase();
   for (const m of PLATFORM_MATCHERS) {
     if (m.keywords.some((kw) => hay.includes(kw))) return m.name;
+  }
+  if (enabledPlatforms) {
+    for (const custom of enabledPlatforms) {
+      const needle = custom.trim().toLowerCase();
+      if (needle.length >= 2 && hay.includes(needle)) return custom;
+    }
   }
   return 'Auto-détection';
 }
@@ -90,8 +123,14 @@ function getHeader(headers: Array<{ name?: string; value?: string }> | undefined
 export async function fetchDealEmailsFromGmail(
   accessToken: string,
   maxResults = 12,
+  enabledPlatforms?: string[],
 ): Promise<GmailDealMessage[]> {
-  const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}&q=${encodeURIComponent(DEAL_QUERY)}`;
+  const query = buildDealQuery(enabledPlatforms);
+  if (!query) {
+    return [];
+  }
+  const safeMaxResults = Math.max(1, Math.min(25, Math.floor(Number(maxResults) || 12)));
+  const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${safeMaxResults}&q=${encodeURIComponent(query)}`;
   const listRes = await fetch(listUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -145,8 +184,8 @@ export async function fetchDealEmailsFromGmail(
         subject,
         date,
         snippet,
-        bodyText: bodyText.slice(0, 6000),
-        detectedPlatform: detectPlatform(from, subject, snippet),
+        bodyText: bodyText.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, 6000),
+        detectedPlatform: detectPlatform(from, subject, snippet, enabledPlatforms),
       } satisfies GmailDealMessage;
     }),
   );

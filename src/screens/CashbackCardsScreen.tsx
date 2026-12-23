@@ -20,6 +20,7 @@ import type {
   CashbackAccount,
   CashbackEntry,
   CashbackPlatform,
+  LinkedAccount,
   LoyaltyCard,
 } from '../types';
 
@@ -27,6 +28,7 @@ interface CashbackCardsScreenProps {
   accounts: CashbackAccount[];
   entries: CashbackEntry[];
   cards: LoyaltyCard[];
+  linkedAccounts: LinkedAccount[];
   onAddCashbackEntry: (entry: CashbackEntry) => void;
   onUpdateAccount: (account: CashbackAccount) => void;
   onAddCard: (card: LoyaltyCard) => void;
@@ -43,6 +45,7 @@ export function CashbackCardsScreen({
   accounts,
   entries,
   cards,
+  linkedAccounts,
   onAddCashbackEntry,
   onUpdateAccount,
   onAddCard,
@@ -187,11 +190,50 @@ export function CashbackCardsScreen({
     }
   };
 
+  const isPlatformLinked = useMemo(() => {
+    const linkedSet = new Set(
+      linkedAccounts.filter((a) => a.enabled !== false).map((a) => a.platform.toLowerCase()),
+    );
+    return (p: string) => {
+      const norm = p.toLowerCase();
+      if (norm === 'autre') return true;
+      const known = linkedAccounts.some((a) => a.platform.toLowerCase() === norm);
+      return known ? linkedSet.has(norm) : true;
+    };
+  }, [linkedAccounts]);
+
+  const visibleAccounts = useMemo(
+    () => accounts.filter((a) => isPlatformLinked(a.platform)),
+    [accounts, isPlatformLinked],
+  );
+
+  const visibleEntries = useMemo(
+    () => entries.filter((e) => isPlatformLinked(e.platform)),
+    [entries, isPlatformLinked],
+  );
+
+  const linkedLoyaltyNames = useMemo(
+    () =>
+      linkedAccounts
+        .filter((a) => a.category === 'loyalty' && a.enabled !== false)
+        .map((a) => a.platform),
+    [linkedAccounts],
+  );
+
+  useEffect(() => {
+    if (
+      visibleAccounts.length > 0 &&
+      !visibleAccounts.some((a) => a.platform === entryPlatform)
+    ) {
+      setEntryPlatform(visibleAccounts[0].platform);
+    }
+  }, [visibleAccounts, entryPlatform]);
+
   const totals = useMemo(() => {
-    const balance = accounts.reduce((acc, a) => acc + a.balance, 0);
-    const pending = accounts.reduce((acc, a) => acc + a.pendingBalance, 0);
+    const balance = visibleAccounts.reduce((acc, a) => acc + a.balance, 0);
+    const pending = visibleAccounts.reduce((acc, a) => acc + a.pendingBalance, 0);
     return { balance, pending, grand: balance + pending };
-  }, [accounts]);
+  }, [visibleAccounts]);
 
   const handleSubmitEntry = (e: React.FormEvent) => {
     e.preventDefault();
@@ -279,7 +321,8 @@ export function CashbackCardsScreen({
             Cashback & Cartes
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            iGraal, Poulpeo, Joko · Carrefour, Fidme et cartes personnalisées
+            {visibleAccounts.map((a) => a.label).join(', ') || 'Aucun cashback lié'}
+            {linkedLoyaltyNames.length > 0 ? ` · ${linkedLoyaltyNames.join(', ')}` : ''}
           </p>
         </div>
         <div className="flex items-center gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-xl self-start">
@@ -336,7 +379,7 @@ export function CashbackCardsScreen({
 
             {totals.balance > 0 && (
               <div className="mt-5 h-3 w-full rounded-full bg-white/20 overflow-hidden flex">
-                {accounts.map((acc) => {
+                {visibleAccounts.map((acc) => {
                   const pct = (acc.balance / totals.balance) * 100;
                   if (pct <= 0) return null;
                   return (
@@ -353,45 +396,51 @@ export function CashbackCardsScreen({
           </section>
 
           {/* Platform cards */}
-          <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5"
-              >
-                <div className="flex items-center gap-3 mb-4">
-                  <PlatformMark name={acc.platform} size="md" />
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                      {acc.label}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Cagnotte cashback
-                    </p>
+          {visibleAccounts.length === 0 ? (
+            <div className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              Aucune application de cashback liée pour le moment. Activez-en dans Comptes &amp; Synchro.
+            </div>
+          ) : (
+            <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {visibleAccounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5"
+                >
+                  <div className="flex items-center gap-3 mb-4">
+                    <PlatformMark name={acc.platform} size="md" />
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        {acc.label}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Cagnotte cashback
+                      </p>
+                    </div>
                   </div>
+                  <p className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+                    {formatEuro(acc.balance)}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                    {formatEuro(acc.pendingBalance)} en attente de validation
+                  </p>
                 </div>
-                <p className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
-                  {formatEuro(acc.balance)}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                  {formatEuro(acc.pendingBalance)} en attente de validation
-                </p>
-              </div>
-            ))}
-          </section>
+              ))}
+            </section>
+          )}
 
           {/* History */}
           <section className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5">
             <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">
               Historique des ajouts
             </h2>
-            {entries.length === 0 ? (
+            {visibleEntries.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
-                Aucun mouvement enregistré pour le moment.
+                Aucun mouvement enregistré pour vos applications liées.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {entries.map((entry) => (
+                {visibleEntries.map((entry) => (
                   <div key={entry.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <PlatformMark name={entry.platform} size="sm" />
@@ -537,9 +586,9 @@ export function CashbackCardsScreen({
                 onChange={(e) => setEntryPlatform(e.target.value as CashbackPlatform)}
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm"
               >
-                <option value="iGraal">iGraal</option>
-                <option value="Poulpeo">Poulpeo</option>
-                <option value="Joko">Joko</option>
+                {(visibleAccounts.length > 0 ? visibleAccounts : accounts).map((acc) => (
+                  <option key={acc.id} value={acc.platform}>{acc.label}</option>
+                ))}
               </select>
             </div>
             <div>

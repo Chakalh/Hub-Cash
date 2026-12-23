@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Link2,
   Loader2,
   Monitor,
   Moon,
@@ -18,7 +19,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { GmailSyncCard } from '../components/GmailSyncCard';
 import { InstallAppButton } from '../components/InstallAppButton';
 import { SecuritySettingsCard } from '../components/SecuritySettingsCard';
-import type { AppLockConfig } from '../services/appLock';
+import type { AppLockConfig, AssociatedAccountInfo } from '../services/appLock';
 import { fetchAIStatus, testAIConnection, type AIStatusResponse } from '../services/ai/aiService';
 import {
   clearAllLocalFiles,
@@ -26,7 +27,7 @@ import {
   listAllLocalFiles,
   putLocalFileRecord,
 } from '../storage/fileStorage';
-import { resolveActiveModel } from '../storage/localStore';
+import { resolveActiveModel, sanitizeHubData } from '../storage/localStore';
 import {
   AI_PROVIDERS,
   type AIProviderId,
@@ -49,6 +50,9 @@ interface SettingsScreenProps {
   onGmailTokenExpired: () => void;
   onOpenAccountsSync: () => void;
   lockConfig: AppLockConfig;
+  currentAuthUser: User | null;
+  onAssociateGoogle: () => Promise<AssociatedAccountInfo | null>;
+  onAssociateApple: () => Promise<AssociatedAccountInfo | null>;
   onUpdateLockConfig: (updater: (prev: AppLockConfig) => AppLockConfig) => void;
   onLockNow: () => void;
   onChangeTheme: (mode: ThemeMode) => void;
@@ -72,6 +76,9 @@ export function SettingsScreen({
   onGmailTokenExpired,
   onOpenAccountsSync,
   lockConfig,
+  currentAuthUser,
+  onAssociateGoogle,
+  onAssociateApple,
   onUpdateLockConfig,
   onLockNow,
   onChangeTheme,
@@ -200,16 +207,21 @@ export function SettingsScreen({
     if (!file) return;
     setImporting(true);
     try {
+      if (file.size > 20 * 1024 * 1024) {
+        throw new Error('Archive trop volumineuse (20 Mo maximum).');
+      }
       const text = await file.text();
       const parsed = JSON.parse(text) as BackupArchive;
       if (!parsed.data || !Array.isArray(parsed.data.coupons)) {
         throw new Error('Format d’archive JSON non reconnu.');
       }
+      const cleanData = sanitizeHubData(parsed.data);
 
       await clearAllLocalFiles();
+      let skippedFiles = 0;
       if (Array.isArray(parsed.files)) {
         for (const f of parsed.files) {
-          await putLocalFileRecord({
+          const ok = await putLocalFileRecord({
             id: f.id,
             name: f.name,
             mimeType: f.mimeType,
@@ -217,11 +229,17 @@ export function SettingsScreen({
             dataUrl: f.dataUrl,
             createdAt: parsed.exportedAt || new Date().toISOString(),
           });
+          if (!ok) skippedFiles += 1;
         }
       }
-      onReplaceData(parsed.data);
+      onReplaceData(cleanData);
       await refreshStorageStats();
-      onToast('Archive JSON importée avec succès.', 'success');
+      onToast(
+        skippedFiles > 0
+          ? `Archive importée (${skippedFiles} fichier${skippedFiles > 1 ? 's' : ''} non autorisé${skippedFiles > 1 ? 's' : ''} ignoré${skippedFiles > 1 ? 's' : ''}).`
+          : 'Archive JSON importée avec succès.',
+        skippedFiles > 0 ? 'info' : 'success',
+      );
     } catch (error) {
       onToast(
         error instanceof Error ? error.message : 'Impossible de lire ce fichier JSON.',
@@ -257,6 +275,9 @@ export function SettingsScreen({
           accessToken={gmailToken}
           isSigningIn={isSigningInGmail}
           authError={gmailAuthError}
+          enabledPlatforms={data.linkedAccounts
+            .filter((a) => a.enabled !== false)
+            .map((a) => a.platform)}
           onSignIn={onGmailSignIn}
           onSignedOut={onGmailSignedOut}
           onTokenExpired={onGmailTokenExpired}
@@ -273,6 +294,30 @@ export function SettingsScreen({
           </button>
         </div>
       </div>
+
+      {/* Linked Apps Quick Summary */}
+      <section className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Link2 className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Applications liées
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              {data.linkedAccounts.filter((a) => a.enabled !== false).length} sur {data.linkedAccounts.length} active{data.linkedAccounts.filter((a) => a.enabled !== false).length > 1 ? 's' : ''} · Filtre vos onglets, totaux et la synchro Gmail
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenAccountsSync}
+          className="self-start sm:self-auto min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+        >
+          Choisir les applis
+        </button>
+      </section>
 
       {/* Theme Section */}
       <section className="rounded-2xl bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
@@ -317,6 +362,9 @@ export function SettingsScreen({
       {/* Startup Security (PIN / Biometrics / Face ID) */}
       <SecuritySettingsCard
         lockConfig={lockConfig}
+        currentAuthUser={currentAuthUser}
+        onAssociateGoogle={onAssociateGoogle}
+        onAssociateApple={onAssociateApple}
         onUpdateLockConfig={onUpdateLockConfig}
         onLockNow={onLockNow}
         onToast={onToast}

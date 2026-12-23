@@ -164,7 +164,8 @@ export type CouponPlatform =
   | 'Envie de Bien Manger'
   | 'Envie de Plus'
   | 'Ma Vie en Couleurs'
-  | 'Autre';
+  | 'Autre'
+  | (string & {});
 
 export type CouponCategory =
   | 'Épicerie'
@@ -180,11 +181,12 @@ export type ReimbursementPlatform =
   | 'Shopmium'
   | 'Coupon Network'
   | 'Fidme Courses'
-  | 'Ma Vie en Couleurs';
+  | 'Ma Vie en Couleurs'
+  | (string & {});
 
 export type ReimbursementStatus = 'to_buy' | 'submitted' | 'refunded';
 
-export type CashbackPlatform = 'iGraal' | 'Poulpeo' | 'Joko' | 'Autre';
+export type CashbackPlatform = 'iGraal' | 'Poulpeo' | 'Joko' | 'Autre' | (string & {});
 
 export type BarcodeFormat = 'EAN13' | 'CODE128' | 'QR';
 
@@ -284,6 +286,8 @@ export interface LinkedAccount {
   memberId?: string;
   officialUrl: string;
   status: 'active' | 'to_configure' | 'paused';
+  enabled?: boolean; // defaults to true when omitted (controls app linking & Gmail sync)
+  isCustom?: boolean;
   lastSyncedAt?: string;
   notes?: string;
 }

@@ -16,7 +16,9 @@ import { TEST_STATUS_META, type AISettings, type ProductTest } from '../types';
 
 interface ProductTestsScreenProps {
   tests: ProductTest[];
+  isProgramLinked: boolean;
   aiSettings: AISettings;
+  onEnableProgram: () => void;
   onAdd: (test: ProductTest) => void;
   onUpdate: (test: ProductTest) => void;
   onDelete: (id: string) => void;
@@ -26,7 +28,9 @@ interface ProductTestsScreenProps {
 
 export function ProductTestsScreen({
   tests,
+  isProgramLinked,
   aiSettings,
+  onEnableProgram,
   onAdd,
   onUpdate,
   onDelete,
@@ -155,6 +159,21 @@ export function ProductTestsScreen({
           Ajouter un produit test
         </button>
       </section>
+
+      {!isProgramLinked && (
+        <section className="rounded-2xl bg-amber-500/10 border border-amber-500/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+            <strong>Mon Avis Le Rend Gratuit</strong> est actuellement dissocié de votre hub. Vos tests restent sauvegardés.
+          </p>
+          <button
+            type="button"
+            onClick={onEnableProgram}
+            className="self-start sm:self-auto min-h-[38px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+          >
+            Réactiver la liaison
+          </button>
+        </section>
+      )}
 
       <section className="grid grid-cols-3 gap-3 sm:gap-4">
         <div className="rounded-2xl p-4 bg-white dark:bg-[#131926] border border-slate-200/80 dark:border-slate-800">
